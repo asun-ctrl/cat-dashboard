@@ -959,7 +959,7 @@ def _widget_devices(db, now: datetime) -> dict:
                 elif dev.get("food_low"):
                     issues.append("Food low")
     issues = list(dict.fromkeys(issues))
-    return {"ok": not issues, "label": issues[0] if issues else "Devices OK", "issues": issues}
+    return {"ok": not issues, "label": " · ".join(issues) if issues else "Devices OK", "issues": issues}
 
 
 def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
