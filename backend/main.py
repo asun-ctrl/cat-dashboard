@@ -938,7 +938,7 @@ def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
         today = now.date()
         if any(((s.get(str(today - timedelta(days=i))) or {}).get("drink_ml") or 0) > 0
                for s in fstats.values() for i in range(3)):
-            checks["water"].update(word="Catching up", detail="Fountain is back, needs ~4 days")
+            checks["water"].update(word="Syncing", detail="Fountain is back, needs ~4 days")
 
     # Live alerts (today) override the weekly verdicts they speak to.
     notes = []
