@@ -846,27 +846,112 @@ def get_photo(cat: str):
 _widget_cache: dict = {}
 
 
+_SEV = {"good": "ok", "info": "ok", "watch": "warning", "concern": "critical"}
+_RANK = {"unknown": -1, "ok": 0, "warning": 1, "critical": 2}
+# Which live alert rules speak to which check on the widget. Anything else
+# (drawer, feeders, fountain offline, sync) is a household note.
+_ALERT_TOPIC = {"no_visits": "litter", "urine_high": "litter", "feces_high": "litter", "visit_spike": "litter",
+                "long_visits": "litter", "no_eating": "eating", "weight_drop": "weight", "pl_water_low": "water"}
+
+
+def _check(level: str, word: str, detail: str, title: Optional[str] = None) -> dict:
+    return {"level": level, "word": word, "detail": detail, "title": title}
+
+
+def _widget_checks(ins: dict, cat: str) -> dict:
+    """Turn the dashboard's 7-day-vs-baseline findings into 4 plain verdicts."""
+    c = next((x for x in ins.get("cats", []) if x["cat"] == cat), {}) or {}
+    f = {x["id"]: x for x in c.get("findings", [])}
+    v = c.get("vitals", {})
+
+    # Litter: worst of peeing, pooping, time in the box and the after-meal pattern.
+    lit = [f[k] for k in ("urine", "stool", "duration", "after_meal") if k in f]
+    worst = max(lit, key=lambda x: _RANK[_SEV[x["level"]]], default=None)
+    u, st = v.get("urine") or {}, v.get("stool") or {}
+    per_day = (u.get("value") or 0) + (st.get("value") or 0)
+    if worst is None:
+        litter = _check("unknown", "Learning", "Not enough data yet")
+    elif _SEV[worst["level"]] == "ok":
+        litter = _check("ok", "Normal", f"~{per_day:.0f} visits a day, as usual")
+    else:
+        short = {"urine": "Pee changed", "stool": "Stool changed", "duration": "Longer visits", "after_meal": "Gut pattern"}
+        litter = _check(_SEV[worst["level"]], "Unusual", short.get(worst["id"], "Unusual pattern"), worst["title"])
+
+    e = f.get("eating")
+    ev = v.get("eating") or {}
+    if not e:
+        eating = _check("unknown", "No data", "No feeder data")
+    else:
+        lvl = _SEV[e["level"]]
+        word = {"good": "Normal", "info": "More", "watch": "Low", "concern": "Very low"}[e["level"]]
+        base = f" (usual {ev['baseline']:.0f})" if ev.get("baseline") else ""
+        eating = _check(lvl, word, f"~{ev.get('value', 0):.0f} min a day{base}",
+                        e["title"] if lvl != "ok" else None)
+
+    w = f.get("water")
+    wv = v.get("water") or {}
+    if not w:
+        water = _check("unknown", "No data", "No fountain data")
+    else:
+        lvl = _SEV[w["level"]]
+        word = "On track" if lvl == "ok" else ("High" if "more" in w["title"] else "Low")
+        if wv.get("baseline"):
+            ch = (wv["value"] - wv["baseline"]) / wv["baseline"] * 100
+            trend = "steady" if abs(ch) < 15 else (f"up {ch:.0f}%" if ch > 0 else f"down {abs(ch):.0f}%")
+            detail = f"~{wv['value']:.0f} ml a day, {trend}"
+        else:
+            detail = f"~{wv.get('value', 0):.0f} ml a day"
+        water = _check(lvl, word, detail, w["title"] if lvl != "ok" else None)
+
+    g = f.get("weight")
+    gv = v.get("weight") or {}
+    if not gv:
+        weight = _check("unknown", "No data", "No readings this week")
+    elif not g or g["id"] == "weight" and gv.get("change_pct") is None:
+        weight = _check("ok", "Learning", "Building a baseline")
+    else:
+        lvl = _SEV[g["level"]]
+        ch = gv["change_pct"]
+        word = "Steady" if abs(ch) < 3 else (f"Up {ch:.0f}%" if ch > 0 else f"Down {abs(ch):.0f}%")
+        weight = _check(lvl, word, f"{word} vs last month",
+                        g["title"] if lvl != "ok" else None)
+    weight["lbs"] = gv.get("value")
+    return {"litter": litter, "eating": eating, "water": water, "weight": weight}
+
+
 def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
     now = now or utc_now()
-    visits = load_assessed(db, days=60)
+    visits = load_assessed(db, days=120)
     found = alerting.evaluate(visits, latest_robot(db), last_success(db), now=now)
-    seen = petlibro.last_seen(db) if petlibro.configured() else {}
-    if petlibro.configured():
-        found += alerting.feeder_alerts(seen, petlibro.device_alerts(db), now=now)
-    mine = [a for a in found if a.cat in (cat, None)]
-    rank = max((alerting.SEVERITY_RANK.get(a.severity, 0) for a in mine), default=-1)
-    status = "critical" if rank >= 2 else "warning" if rank >= 0 else "ok"
-    mine.sort(key=lambda a: -alerting.SEVERITY_RANK.get(a.severity, 0))
+    pl = petlibro.configured()
+    if pl:
+        found += alerting.feeder_alerts(petlibro.last_seen(db), petlibro.device_alerts(db), now=now)
+    obs = db.query(Observation).filter(Observation.created_at >= now - timedelta(days=60)).all()
+    ins = build_insights(visits, _profiles(db), _weight_history(db), obs, now=now,
+                         meal_times=petlibro.meal_times(db) if pl else None,
+                         feeder_stats=petlibro.daily_stats(db, days=40) if pl else None)
+    checks = _widget_checks(ins, cat)
 
-    today = local_date(now)
-    counted = [v for v in visits if v.cat == cat and v.counted]
-    today_v = [v for v in counted if local_date(v.ts) == today]
-    trusted = [v.weight_lbs for v in sorted(counted, key=lambda v: v.ts) if v.use_weight]
+    # Live alerts (today) override the weekly verdicts they speak to.
+    notes = []
+    for a in sorted((a for a in found if a.cat in (cat, None)),
+                    key=lambda a: -alerting.SEVERITY_RANK.get(a.severity, 0)):
+        topic = _ALERT_TOPIC.get(a.key.split(":")[0])
+        sev = "critical" if a.severity == "critical" else "warning"
+        if topic and _RANK[sev] > _RANK[checks[topic]["level"]]:
+            word = {"litter": "Check box", "eating": "Not eating" if a.key.startswith("no_eating") else "Low",
+                    "weight": "Dropping", "water": "Low"}[topic]
+            checks[topic].update(level=sev, word=word, detail=a.title[:30], title=a.title)
+        elif not topic and a.severity != "info":
+            title = a.title[:1].upper() + a.title[1:]
+            if title not in notes:
+                notes.append(title)
 
-    fed = {}
-    if petlibro.configured():
-        fed = (petlibro.daily_stats(db, days=1).get(cat) or {}).get(str(today)) or {}
-    last = seen.get(cat) or {}
+    rank = max([_RANK[c["level"]] for c in checks.values()] + ([1] if notes else []))
+    status = "critical" if rank >= 2 else "warning" if rank >= 1 else "ok"
+    names = {"litter": "Litter", "eating": "Eating", "water": "Hydration", "weight": "Weight"}
+    top = max(((k, c) for k, c in checks.items() if _RANK[c["level"]] >= 1), key=lambda kc: _RANK[kc[1]["level"]], default=None)
+    headline = f"{names[top[0]]}: {top[1]['word'].lower()}" if top else (notes[0] if notes else "All good")
 
     prof = db.get(PetProfile, cat)
     photo = None
@@ -874,22 +959,8 @@ def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
         v = int(prof.photo_updated.timestamp()) if prof.photo_updated else 0
         photo = f"{WIDGET_PREFIX}{cat}/photo?v={v}"
 
-    return {
-        "cat": cat,
-        "status": status,
-        "alerts": [{"severity": a.severity, "title": a.title} for a in mine[:3]],
-        "litter": {"today": len(today_v),
-                   "urine": sum(1 for v in today_v if v.waste_type == "Urine"),
-                   "feces": sum(1 for v in today_v if v.waste_type == "Feces"),
-                   "last": iso_utc(max(v.ts for v in counted)) if counted else None},
-        "food": {"sessions": fed.get("eat_sessions", 0), "minutes": round(fed.get("eat_seconds", 0) / 60),
-                 "last": iso_utc(last["ate"]) if last.get("ate") else None},
-        "water": {"drinks": fed.get("drinks", 0), "ml": round(fed.get("drink_ml", 0)),
-                  "last": iso_utc(last["drank"]) if last.get("drank") else None},
-        "weight_lbs": round(median(trusted[-5:]), 2) if trusted else None,
-        "photo": photo,
-        "updated": iso_utc(now),
-    }
+    return {"cat": cat, "status": status, "headline": headline, "checks": checks, "notes": notes[:3],
+            "photo": photo, "updated": iso_utc(now)}
 
 
 @app.get("/api/widget/{cat}")
