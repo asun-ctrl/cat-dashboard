@@ -116,3 +116,25 @@ def test_drinking_and_peeing_together():
     c = {x["cat"]: x for x in build_insights(assess(rows), {}, {}, [], now=NOW, feeder_stats=fs)["cats"]}["Guava"]
     f = {x["id"]: x for x in c["findings"]}
     assert "pu_pd" in f and f["pu_pd"]["level"] == "watch"
+
+
+def test_fountain_outage_is_missing_data_not_low_drinking():
+    rows, _ = make_rows(now=NOW, days=40)
+    from timeutil import local_date
+    today = local_date(NOW)
+    def stats(off, recent_days):
+        fs = {"Lychee": {}, "Guava": {}}
+        for i in range(1, 31):
+            d = str(today - timedelta(days=i))
+            ml = 0 if (off[0] <= i <= off[1]) or i > 30 else 100
+            for cat in fs:
+                fs[cat][d] = {"eat_sessions": 12, "eat_seconds": 400, "drinks": 6, "drink_ml": ml,
+                              "drink_seconds": 200, "meals": 2, "portions": 4}
+        return {x["cat"]: x for x in build_insights(assess(rows), {}, {}, [], now=NOW, feeder_stats=fs)["cats"]}
+    # Off for days 4 to 14: only 3 recent days with drinking, so no verdict yet.
+    c = stats((4, 14), 3)["Lychee"]
+    assert "water" not in {x["id"] for x in c["findings"]}
+    # Off for days 5 to 14: 4 recent days, and the outage doesn't make the baseline look low.
+    c = stats((5, 14), 4)["Lychee"]
+    f = {x["id"]: x for x in c["findings"]}
+    assert f["water"]["level"] == "good" and c["vitals"]["water"]["baseline"] == 100

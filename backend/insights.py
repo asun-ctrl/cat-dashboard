@@ -445,7 +445,13 @@ def build_insights(visits: list[Assessed], profiles: dict, weight_history: dict,
                 "action": action, "sources": ["appetite"],
             })
 
-        r_ml, b_ml = per_day(pl_recent, "drink_ml"), per_day(pl_base, "drink_ml")
+        # A day when no cat drank a drop means the fountain was off, not that the cats stopped drinking.
+        # Leave those days out, so an outage reads as missing data and doesn't drag the baseline down.
+        all_fs = list((feeder_stats or {}).values())
+        def fountain_off(d):
+            return all(((s.get(str(d)) or {}).get("drink_ml") or 0) == 0 for s in all_fs)
+        r_ml = [fs[str(d)]["drink_ml"] for d in pl_recent if str(d) in fs and not fountain_off(d)]
+        b_ml = [fs[str(d)]["drink_ml"] for d in pl_base if str(d) in fs and not fountain_off(d)]
         if len(r_ml) >= 4 and sum(r_ml) > 0:
             rm_ml = mean(r_ml)
             bm_ml = mean(b_ml) if len(b_ml) >= 7 and sum(b_ml) > 0 else None

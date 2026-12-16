@@ -927,10 +927,18 @@ def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
     if pl:
         found += alerting.feeder_alerts(petlibro.last_seen(db), petlibro.device_alerts(db), now=now)
     obs = db.query(Observation).filter(Observation.created_at >= now - timedelta(days=60)).all()
+    fstats = petlibro.daily_stats(db, days=40) if pl else None
     ins = build_insights(visits, _profiles(db), _weight_history(db), obs, now=now,
                          meal_times=petlibro.meal_times(db) if pl else None,
-                         feeder_stats=petlibro.daily_stats(db, days=40) if pl else None)
+                         feeder_stats=fstats)
     checks = _widget_checks(ins, cat)
+
+    # The fountain is back after an outage but there aren't 4 days of drinking yet.
+    if checks["water"]["level"] == "unknown" and fstats:
+        today = now.date()
+        if any(((s.get(str(today - timedelta(days=i))) or {}).get("drink_ml") or 0) > 0
+               for s in fstats.values() for i in range(3)):
+            checks["water"].update(word="Catching up", detail="Fountain is back, needs ~4 days")
 
     # Live alerts (today) override the weekly verdicts they speak to.
     notes = []
@@ -944,6 +952,11 @@ def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
             checks[topic].update(level=sev, word=word, detail=a.title[:30], title=a.title)
         elif not topic and a.severity != "info":
             title = a.title[:1].upper() + a.title[1:]
+            # A device that is offline marks its own line, so it can't be read as a health problem.
+            if a.key.startswith("pl_offline"):
+                dev = "water" if "fountain" in a.title else "eating" if a.title.lower().startswith(cat.lower()) else None
+                if dev and checks[dev]["level"] != "critical":
+                    checks[dev].update(level="unknown", word="Offline", detail=title[:30], device=True)
             if title not in notes:
                 notes.append(title)
 
