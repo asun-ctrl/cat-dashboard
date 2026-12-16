@@ -43,3 +43,19 @@ def test_widget_checks_mapping():
     assert ch["water"]["word"] == "High" and "up 60%" in ch["water"]["detail"]
     assert ch["litter"]["detail"] == "Pee changed"
     assert ch["weight"]["word"] == "Down 4%" and ch["weight"]["lbs"] == 9.0
+
+
+def test_widget_devices_and_mislabel():
+    seed()
+    main._widget_cache.clear()
+    d = TestClient(main.app).get("/api/widget/Guava").json()
+    dev = d["devices"]
+    assert dev is not None and isinstance(dev["ok"], bool) and dev["label"]
+    assert dev["ok"] == (dev["label"] == "Devices OK")
+    ins = {"cats": [{"cat": "Guava", "vitals": {"urine": {"value": 4.5}, "stool": {"value": 0.3}},
+        "findings": [
+            {"id": "urine", "level": "good", "title": "Guava's pee frequency is normal"},
+            {"id": "stool", "level": "watch", "title": "The robot is logging very little poop for Guava", "mislabel": True}]}]}
+    ch = main._widget_checks(ins, "Guava")
+    assert ch["litter"]["level"] == "ok" and ch["litter"]["word"] == "Normal"
+    main._failures.clear()

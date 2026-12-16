@@ -335,6 +335,7 @@ def build_insights(visits: list[Assessed], profiles: dict, weight_history: dict,
                 "id": "stool", "topic": "Pooping", "level": lvl, "title": title, "detail": detail,
                 "why": "Changes in how often a cat poops are often the first sign of a stomach or bowel problem, or of constipation.",
                 "action": action, "sources": ["poop"],
+                "mislabel": mislabel_suspected,
             })
 
         # ── Visit length ────────────────────────────────────────────────────

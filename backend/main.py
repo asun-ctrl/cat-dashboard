@@ -865,7 +865,9 @@ def _widget_checks(ins: dict, cat: str) -> dict:
     v = c.get("vitals", {})
 
     # Litter: worst of peeing, pooping, time in the box and the after-meal pattern.
-    lit = [f[k] for k in ("urine", "stool", "duration", "after_meal") if k in f]
+    # A low poop count with normal total trips is the robot calling poop "pee", not a health signal,
+    # so it doesn't turn the widget yellow. The dashboard still explains it.
+    lit = [f[k] for k in ("urine", "stool", "duration", "after_meal") if k in f and not f[k].get("mislabel")]
     worst = max(lit, key=lambda x: _RANK[_SEV[x["level"]]], default=None)
     u, st = v.get("urine") or {}, v.get("stool") or {}
     per_day = (u.get("value") or 0) + (st.get("value") or 0)
@@ -917,6 +919,47 @@ def _widget_checks(ins: dict, cat: str) -> dict:
                         g["title"] if lvl != "ok" else None)
     weight["lbs"] = gv.get("value")
     return {"litter": litter, "eating": eating, "water": water, "weight": weight}
+
+
+LITTER_LOW_PCT = float(os.getenv("LITTER_LOW_PCT", "35"))
+FOUNTAIN_LOW_PCT = 20
+
+
+def _widget_devices(db, now: datetime) -> dict:
+    """One household line for the widget: are the robot, feeders and fountain all working?"""
+    issues = []
+    r = latest_robot(db)
+    sync = last_success(db)
+    if not r or not r.get("is_online"):
+        issues.append("Robot offline")
+    elif sync and now - sync > timedelta(hours=3):
+        issues.append("Robot not syncing")
+    else:
+        d = r.get("waste_drawer_level")
+        if d is not None and d >= alerting.DRAWER_ALERT_PCT:
+            issues.append("Drawer full")
+        try:
+            lit = float(r.get("litter_level"))
+        except (TypeError, ValueError):
+            lit = None
+        if lit is not None and lit < LITTER_LOW_PCT:
+            issues.append("Litter low")
+    if petlibro.configured():
+        for dev in petlibro.summary(db).get("devices", []):
+            if dev.get("kind") == "fountain":
+                if not dev.get("online"):
+                    issues.append("Fountain off")
+                elif dev.get("water_percent") is not None and dev["water_percent"] < FOUNTAIN_LOW_PCT:
+                    issues.append("Water low")
+            elif dev.get("kind") == "feeder":
+                if not dev.get("online"):
+                    issues.append("Feeder off")
+                elif dev.get("outlet_blocked"):
+                    issues.append("Feeder jammed")
+                elif dev.get("food_low"):
+                    issues.append("Food low")
+    issues = list(dict.fromkeys(issues))
+    return {"ok": not issues, "label": issues[0] if issues else "Devices OK", "issues": issues}
 
 
 def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
@@ -972,8 +1015,13 @@ def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
         v = int(prof.photo_updated.timestamp()) if prof.photo_updated else 0
         photo = f"{WIDGET_PREFIX}{cat}/photo?v={v}"
 
+    try:
+        devices = _widget_devices(db, now)
+    except Exception as e:  # the cat's verdicts matter more than the device line
+        print(f"[WIDGET] devices: {e}")
+        devices = None
     return {"cat": cat, "status": status, "headline": headline, "checks": checks, "notes": notes[:3],
-            "photo": photo, "updated": iso_utc(now)}
+            "devices": devices, "photo": photo, "updated": iso_utc(now)}
 
 
 @app.get("/api/widget/{cat}")
