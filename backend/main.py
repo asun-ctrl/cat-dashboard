@@ -38,6 +38,9 @@ from fastapi import Request  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
 OPEN_PATHS = {"/api/health", "/api/auth/check"}
+# The iPhone Home Screen widget can't store a passcode, so its read-only status
+# summary and the cat photos are open. Nothing else under /api is.
+WIDGET_PREFIX = "/api/widget/"
 MAX_TRIES = int(os.getenv("PASSCODE_MAX_TRIES", "3"))
 LOCK_SECONDS = 600
 _failures: dict = {}   # ip -> {hash of wrong passcode: time}
@@ -74,7 +77,8 @@ def _locked(ip: str) -> bool:
 @app.middleware("http")
 async def require_passcode(request: Request, call_next):
     path = request.url.path
-    if request.method == "OPTIONS" or not path.startswith("/api") or path in OPEN_PATHS or not os.getenv("DASHBOARD_PASSCODE"):
+    if (request.method == "OPTIONS" or not path.startswith("/api") or path in OPEN_PATHS
+            or (request.method == "GET" and path.startswith(WIDGET_PREFIX)) or not os.getenv("DASHBOARD_PASSCODE")):
         return await call_next(request)
     ip = _client_ip(request)
     given = request.headers.get("x-passcode") or request.query_params.get("k")
@@ -833,6 +837,84 @@ def get_photo(cat: str):
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
     finally:
         db.close()
+
+
+# ── Home Screen widget ───────────────────────────────────────────────────────
+# One small, read-only summary per cat. The status runs the same alert rules as
+# the push alerts, live, so it clears as soon as a problem does.
+
+_widget_cache: dict = {}
+
+
+def _widget_payload(cat: str, db, now: Optional[datetime] = None) -> dict:
+    now = now or utc_now()
+    visits = load_assessed(db, days=60)
+    found = alerting.evaluate(visits, latest_robot(db), last_success(db), now=now)
+    seen = petlibro.last_seen(db) if petlibro.configured() else {}
+    if petlibro.configured():
+        found += alerting.feeder_alerts(seen, petlibro.device_alerts(db), now=now)
+    mine = [a for a in found if a.cat in (cat, None)]
+    rank = max((alerting.SEVERITY_RANK.get(a.severity, 0) for a in mine), default=-1)
+    status = "critical" if rank >= 2 else "warning" if rank >= 0 else "ok"
+    mine.sort(key=lambda a: -alerting.SEVERITY_RANK.get(a.severity, 0))
+
+    today = local_date(now)
+    counted = [v for v in visits if v.cat == cat and v.counted]
+    today_v = [v for v in counted if local_date(v.ts) == today]
+    trusted = [v.weight_lbs for v in sorted(counted, key=lambda v: v.ts) if v.use_weight]
+
+    fed = {}
+    if petlibro.configured():
+        fed = (petlibro.daily_stats(db, days=1).get(cat) or {}).get(str(today)) or {}
+    last = seen.get(cat) or {}
+
+    prof = db.get(PetProfile, cat)
+    photo = None
+    if prof and prof.photo_file and os.path.exists(os.path.join(PHOTO_DIR, prof.photo_file)):
+        v = int(prof.photo_updated.timestamp()) if prof.photo_updated else 0
+        photo = f"{WIDGET_PREFIX}{cat}/photo?v={v}"
+
+    return {
+        "cat": cat,
+        "status": status,
+        "alerts": [{"severity": a.severity, "title": a.title} for a in mine[:3]],
+        "litter": {"today": len(today_v),
+                   "urine": sum(1 for v in today_v if v.waste_type == "Urine"),
+                   "feces": sum(1 for v in today_v if v.waste_type == "Feces"),
+                   "last": iso_utc(max(v.ts for v in counted)) if counted else None},
+        "food": {"sessions": fed.get("eat_sessions", 0), "minutes": round(fed.get("eat_seconds", 0) / 60),
+                 "last": iso_utc(last["ate"]) if last.get("ate") else None},
+        "water": {"drinks": fed.get("drinks", 0), "ml": round(fed.get("drink_ml", 0)),
+                  "last": iso_utc(last["drank"]) if last.get("drank") else None},
+        "weight_lbs": round(median(trusted[-5:]), 2) if trusted else None,
+        "photo": photo,
+        "updated": iso_utc(now),
+    }
+
+
+@app.get("/api/widget/{cat}")
+def get_widget(cat: str):
+    cat = next((c for c in CATS if c.lower() == cat.lower()), None)
+    if not cat:
+        raise HTTPException(404, "Unknown cat")
+    hit = _widget_cache.get(cat)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    db = SessionLocal()
+    try:
+        data = _widget_payload(cat, db)
+    finally:
+        db.close()
+    _widget_cache[cat] = (time.time(), data)
+    return data
+
+
+@app.get("/api/widget/{cat}/photo")
+def get_widget_photo(cat: str):
+    cat = next((c for c in CATS if c.lower() == cat.lower()), None)
+    if not cat:
+        raise HTTPException(404, "Unknown cat")
+    return get_photo(cat)
 
 
 OBS_KINDS = {"normal_stool", "soft_stool", "diarrhea", "blood", "constipated", "vomit", "hairball", "note"}
