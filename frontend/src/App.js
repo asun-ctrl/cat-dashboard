@@ -28,6 +28,8 @@ function PasscodeScreen({ onUnlock }) {
     <div className="lock">
       <form className="lock-card" onSubmit={submit}>
         <div className="brand">Lychee <span className="amp">&amp;</span> Guava</div>
+        {/* A fixed account name lets iPhone Passwords save the passcode and fill it with Face ID next time. */}
+        <input type="text" name="username" autoComplete="username" value="Lychee & Guava" readOnly hidden aria-hidden="true" />
         <label htmlFor="pc" className="field-label">Enter the passcode</label>
         <input id="pc" className="input" type="password" autoComplete="current-password" autoFocus value={code} onChange={e => setCode(e.target.value)} />
         {err && <p className="lock-err" role="alert">{err}</p>}

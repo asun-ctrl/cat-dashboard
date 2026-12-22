@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CATS, catVars, fmt, localDay, mins, todayStr } from '../lib';
+import { CATS, catVars, fmt, localDay, todayStr } from '../lib';
 import { CatPhoto, CatSeg, Chip, Icon, LevelIcon } from './Bits';
 
 function headline(cats) {
@@ -15,9 +15,25 @@ function headline(cats) {
   return 'A few things to keep an eye on.';
 }
 
-function CatTile({ data, profile, pl, litter, onOpen }) {
-  const { cat, status, vitals = {} } = data;
-  const t = pl?.today;
+// The four things to know about a cat, as plain verdicts (like the Home Screen widget), not raw numbers.
+const TOPICS = [
+  ['Litter', ['urine', 'stool', 'duration', 'after_meal'], 'Normal'],
+  ['Eating', ['eating'], 'Normal'],
+  ['Water', ['water', 'pu_pd'], 'On track'],
+  ['Weight', ['weight'], 'Steady'],
+];
+const RANK = { info: 0, good: 1, watch: 2, concern: 3 };
+const WORD = { watch: 'Worth a look', concern: 'Ask the vet', info: 'Learning' };
+function topicChecks(findings = []) {
+  return TOPICS.map(([name, ids, okWord]) => {
+    const fs = findings.filter(f => ids.includes(f.id));
+    const worst = fs.reduce((m, f) => (RANK[f.level] ?? 0) > (RANK[m] ?? -1) ? f.level : m, fs.length ? 'info' : null) || 'info';
+    return { name, level: worst, word: worst === 'good' ? okWord : WORD[worst] };
+  });
+}
+
+function CatTile({ data, profile, onOpen }) {
+  const { cat, status } = data;
   const line = status === 'good' ? 'Eating, drinking and litter habits look normal.'
     : data.findings.find(f => f.level === 'concern' || f.level === 'watch')?.title || data.headline;
   return (
@@ -29,16 +45,11 @@ function CatTile({ data, profile, pl, litter, onOpen }) {
       <div>
         <div className="cat-name">{cat}</div>
         <p className="cat-line">{line}</p>
-        <div className="cat-nums">
-          <div className="cat-num"><b>{vitals.weight ? Number(vitals.weight.value).toFixed(1) : '--'}</b><span>lbs</span></div>
-          {t ? <>
-            <div className="cat-num"><b>{mins(t.eating_seconds)}</b><span>min eating</span></div>
-            <div className="cat-num"><b>{t.drink_ml ?? '--'}</b><span>mL water</span></div>
-          </> : <>
-            <div className="cat-num"><b>{litter?.urine ?? '--'}</b><span>pees today</span></div>
-            <div className="cat-num"><b>{litter?.feces ?? '--'}</b><span>poops today</span></div>
-          </>}
-        </div>
+        <ul className="cat-checks">
+          {topicChecks(data.findings).map(c => (
+            <li key={c.name}><i className={`dot ${c.level}`} aria-hidden="true" /><span>{c.name}: {c.word}</span></li>
+          ))}
+        </ul>
       </div>
     </button>
   );
@@ -71,12 +82,14 @@ function Feed({ feed }) {
     if (!groups.length || groups[groups.length - 1].d !== d) groups.push({ d, items: [] });
     groups[groups.length - 1].items.push(it);
   });
+  // The raw activity log is here for when you want it, folded away so the page stays a quick read.
   return (
-    <section className="section">
-      <div className="section-head">
-        <h2 className="section-title">Today so far</h2>
-        <CatSeg value={who} onChange={setWho} all small />
-      </div>
+    <details className="section fold">
+      <summary className="section-head">
+        <h2 className="section-title">Today's activity</h2>
+        <span className="fold-hint">Show<Icon name="chev" strokeWidth="2.5" /></span>
+      </summary>
+      <div style={{ margin: '4px 0 10px' }}><CatSeg value={who} onChange={setWho} all small /></div>
       <div className="card">
         {!shown.length && <p className="empty" style={{ paddingTop: 0 }}>Nothing recorded yet today.</p>}
         {groups.map(g => (
@@ -98,7 +111,7 @@ function Feed({ feed }) {
           ? <button className="link-btn" style={{ marginTop: 8 }} onClick={() => setN(n + 20)}>Show earlier</button>
           : items.length > pool.length && <button className="link-btn" style={{ marginTop: 8 }} onClick={() => { setMore(true); setN(n + 20); }}>Show yesterday too</button>}
       </div>
-    </section>
+    </details>
   );
 }
 
@@ -120,7 +133,7 @@ export default function Today({ d, onOpenCat, refresh, syncing }) {
       <div className="cats">
         {CATS.map(cat => {
           const c = cats.find(x => x.cat === cat);
-          return c && <CatTile key={cat} data={c} profile={d.pets[cat]} pl={d.petlibro?.cats?.[cat]} litter={d.summary?.[cat]?.today} onOpen={onOpenCat} />;
+          return c && <CatTile key={cat} data={c} profile={d.pets[cat]} onOpen={onOpenCat} />;
         })}
       </div>
 
