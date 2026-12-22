@@ -44,7 +44,8 @@ const startTab = () => { const h = window.location.hash.slice(1); return TABS.so
 export default function App() {
   const [d, setD] = useState(null);
   const [tab, setTabState] = useState(startTab);
-  const [cat, setCat] = useState(CATS[1]);
+  // A Home Screen widget opens the dashboard with ?cat=Lychee or ?cat=Guava to land on that cat.
+  const [cat, setCat] = useState(() => { const c = new URLSearchParams(window.location.search).get('cat'); return CATS.includes(c) ? c : CATS[1]; });
   const [offline, setOffline] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
